@@ -26,6 +26,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -125,25 +126,26 @@ fun DniproWebApp(prefs: WebPrefsManager) {
             }
         }
 
-        AndroidView(
-            key = "$targetUrl#$reloadKey",
-            modifier = Modifier
-                .fillMaxSize()
-                .weight(1f),
-            factory = { context ->
-                WebView(context).apply {
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    webViewClient = WebViewClient()
-                    webChromeClient = WebChromeClient()
-                    loadUrl(targetUrl)
-                    webViewRef = this
+        key("$targetUrl#$reloadKey") {
+            AndroidView(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .weight(1f),
+                factory = { context ->
+                    WebView(context).apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        webViewClient = WebViewClient()
+                        webChromeClient = WebChromeClient()
+                        loadUrl(targetUrl)
+                        webViewRef = this
+                    }
+                },
+                update = { webView ->
+                    webViewRef = webView
                 }
-            },
-            update = { webView ->
-                webViewRef = webView
-            }
-        )
+            )
+        }
     }
 }
 
