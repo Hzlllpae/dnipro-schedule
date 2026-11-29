@@ -147,7 +147,8 @@ class ScheduleRepository {
     private val timeRangeRegex = Regex("""\b([01]\d|2[0-3]):([0-5]\d)\s*[-–—]\s*([01]\d|2[0-3]):([0-5]\d)\b""")
     private val groupRegex = Regex("""(?:група|группа|черга|очередь)?\s*([1-6]\.[1-2]|[1-6])\b""", RegexOption.IGNORE_CASE)
 
-   suspend fun fetchGroupsAndSlots(): Result>> = withContext(Dispatchers.IO) {
+    suspend fun fetchGroupsAndSlots(): Result>> = withContext(Dispatchers.IO) {
+        runCatching {
             val doc = Jsoup.connect(url)
                 .userAgent("Mozilla/5.0 (Android 15; Mobile; rv:130.0) Gecko/130.0 Firefox/130.0")
                 .timeout(12_000)
@@ -575,48 +576,3 @@ fun ScheduleAppScreen() {
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun GroupPickerView(
-    groups: List<String>,
-    currentGroup: String?,
-    onSelectGroup: (String) -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Text(
-            text = "Оберіть вашу групу",
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold
-        )
-        Text(
-            text = "Додаток запам'ятає вибір і одразу відкриватиме ваш графік.",
-            style = MaterialTheme.typography.bodyMedium
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-
-        groups.forEach { group ->
-            val selected = group == currentGroup
-            Button(
-                onClick = { onSelectGroup(group) },
-                modifier = Modifier.fillMaxWidth(),
-                colors = if (selected) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors()
-            ) {
-                Text(text = group, modifier = Modifier.padding(vertical = 4.dp))
-            }
-        }
-    }
-}
-
-private fun formatMinutes(totalMinutes: Int): String {
-    val h = (totalMinutes / 60).toString().padStart(2, '0')
-    val m = (totalMinutes % 60).toString().padStart(2, '0')
-    return "$h:$m"
-}
