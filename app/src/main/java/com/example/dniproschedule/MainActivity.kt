@@ -147,8 +147,7 @@ class ScheduleRepository {
     private val timeRangeRegex = Regex("""\b([01]\d|2[0-3]):([0-5]\d)\s*[-–—]\s*([01]\d|2[0-3]):([0-5]\d)\b""")
     private val groupRegex = Regex("""(?:група|группа|черга|очередь)?\s*([1-6]\.[1-2]|[1-6])\b""", RegexOption.IGNORE_CASE)
 
-    suspend fun fetchGroupsAndSlots(): Result>> = withContext(Dispatchers.IO) {
-        runCatching {
+   suspend fun fetchGroupsAndSlots(): Result>> = withContext(Dispatchers.IO) {
             val doc = Jsoup.connect(url)
                 .userAgent("Mozilla/5.0 (Android 15; Mobile; rv:130.0) Gecko/130.0 Firefox/130.0")
                 .timeout(12_000)
