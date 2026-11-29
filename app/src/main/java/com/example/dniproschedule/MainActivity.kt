@@ -81,6 +81,22 @@ data class AppSettings(
     val leadTimeMinutes: Int = 30
 )
 
+object DniproGroups {
+    val codes = listOf(
+        "1.1", "2.1", "3.1", "4.1", "5.1", "6.1",
+        "7.1", "8.1", "9.1", "10.1", "11.1", "12.1",
+        "13.1", "14.1", "15.1", "16.1", "17.1", "18.1"
+    )
+
+    fun displayNames(): List<String> = codes.map { "Група $it" }
+
+    fun urlForGroup(groupLabel: String): String {
+        val clean = groupLabel.removePrefix("Група").trim()
+        val baseNumber = clean.substringBefore(".").trim()
+        return "https://dnipro.energy-ua.info/grupa/$baseNumber"
+    }
+}
+
 class PrefsManager(context: Context) {
     private val prefs = context.getSharedPreferences("dnipro_schedule_prefs", Context.MODE_PRIVATE)
 
@@ -143,50 +159,39 @@ class PrefsManager(context: Context) {
 }
 
 class ScheduleRepository {
-    private val url = "https://dnipro.energy-ua.info/"
     private val timeRangeRegex = Regex("""\b([01]\d|2[0-3]):([0-5]\d)\s*[-–—]\s*([01]\d|2[0-3]):([0-5]\d)\b""")
-    private val groupRegex = Regex("""(?:група|группа|черга|очередь)?\s*([1-6]\.[1-2]|[1-6])\b""", RegexOption.IGNORE_CASE)
 
-    suspend fun fetchEntries(): List<Pair<String, OutageSlot>> = withContext(Dispatchers.IO) {
-        val doc = Jsoup.connect(url)
+    suspend fun fetchSlotsForGroup(groupLabel: String): List<OutageSlot> = withContext(Dispatchers.IO) {
+        val targetUrl = DniproGroups.urlForGroup(groupLabel)
+        val doc = Jsoup.connect(targetUrl)
             .userAgent("Mozilla/5.0 (Android 15; Mobile; rv:130.0) Gecko/130.0 Firefox/130.0")
             .timeout(12_000)
             .get()
 
-        val entries = mutableListOf<Pair<String, OutageSlot>>()
-        val candidates = doc.select("tr, li, .card, .group, .schedule, section, article, div")
+        val found = mutableListOf<OutageSlot>()
+        val candidates = doc.select("tr, li, .card, .group, .schedule, section, article, p, div")
             .filter { el ->
-                val text = el.ownText().ifBlank { el.text() }
-                text.length in 5..400 && timeRangeRegex.containsMatchIn(text)
+                val text = el.text().trim()
+                text.length in 5..500 && timeRangeRegex.containsMatchIn(text)
             }
 
         for (el in candidates) {
-            val contextText = listOfNotNull(
-                el.text(),
-                el.parent()?.text()?.take(200)
-            ).joinToString(" ")
-
-            val groupMatch = groupRegex.find(contextText) ?: continue
-            val groupName = "Група ${groupMatch.groupValues[1].trim()}"
             val slots = extractSlots(el.text())
-
             for (slot in slots) {
-                val exists = entries.any {
-                    it.first == groupName &&
-                        it.second.startMinutes == slot.startMinutes &&
-                        it.second.endMinutes == slot.endMinutes
+                val exists = found.any {
+                    it.startMinutes == slot.startMinutes && it.endMinutes == slot.endMinutes
                 }
                 if (!exists) {
-                    entries.add(groupName to slot)
+                    found.add(slot)
                 }
             }
         }
 
-        if (entries.isEmpty()) {
-            error("Не вдалося розпізнати групи та інтервали зі сторінки dnipro.energy-ua.info.")
+        if (found.isEmpty()) {
+            error("Не вдалося знайти інтервали на сторінці $targetUrl")
         }
 
-        entries
+        found.sortedBy { it.startMinutes }
     }
 
     private fun extractSlots(text: String): List<OutageSlot> =
@@ -321,7 +326,7 @@ fun ScheduleAppScreen() {
     }
 
     var settings by remember { mutableStateOf(prefs.loadSettings()) }
-    var availableGroups by remember { mutableStateOf(listOf("Група 1", "Група 2", "Група 3", "Група 4", "Група 5", "Група 6")) }
+    val availableGroups = remember { DniproGroups.displayNames() }
     var slots by remember { mutableStateOf<List<OutageSlot>>(emptyList()) }
     var lastUpdatedMs by remember { mutableStateOf<Long?>(null) }
     var isLoading by remember { mutableStateOf(false) }
@@ -329,41 +334,29 @@ fun ScheduleAppScreen() {
     var isPickingGroup by remember { mutableStateOf(settings.selectedGroup == null) }
 
     fun refreshSchedule(targetGroup: String?) {
+        val activeGroup = targetGroup ?: settings.selectedGroup ?: return
         scope.launch {
             isLoading = true
             statusMessage = null
 
-            if (targetGroup != null) {
-                val (cached, cachedTime) = prefs.loadCachedSlots(targetGroup)
-                if (cached.isNotEmpty()) {
-                    slots = cached
-                    lastUpdatedMs = cachedTime
-                }
+            val (cached, cachedTime) = prefs.loadCachedSlots(activeGroup)
+            if (cached.isNotEmpty()) {
+                slots = cached
+                lastUpdatedMs = cachedTime
             }
 
             try {
-                val entries = repository.fetchEntries()
-                val groupsFound = entries.map { it.first }.distinct().sorted()
-                if (groupsFound.isNotEmpty()) {
-                    availableGroups = groupsFound
-                }
-                val activeGroup = targetGroup ?: settings.selectedGroup
-                if (activeGroup != null) {
-                    val groupSlots = entries
-                        .filter { it.first == activeGroup }
-                        .map { it.second }
-                        .sortedBy { it.startMinutes }
-                    slots = groupSlots
-                    prefs.saveCachedSlots(activeGroup, groupSlots)
-                    lastUpdatedMs = System.currentTimeMillis()
-                    OutageNotificationScheduler.scheduleForSlots(
-                        context = context,
-                        group = activeGroup,
-                        slots = groupSlots,
-                        enabled = settings.notificationsEnabled,
-                        leadTimeMinutes = settings.leadTimeMinutes
-                    )
-                }
+                val groupSlots = repository.fetchSlotsForGroup(activeGroup)
+                slots = groupSlots
+                prefs.saveCachedSlots(activeGroup, groupSlots)
+                lastUpdatedMs = System.currentTimeMillis()
+                OutageNotificationScheduler.scheduleForSlots(
+                    context = context,
+                    group = activeGroup,
+                    slots = groupSlots,
+                    enabled = settings.notificationsEnabled,
+                    leadTimeMinutes = settings.leadTimeMinutes
+                )
             } catch (err: Exception) {
                 statusMessage = err.message ?: "Помилка оновлення"
             }
@@ -590,24 +583,27 @@ private fun GroupPickerView(
     currentGroup: String?,
     onSelectGroup: (String) -> Unit
 ) {
-    Column(
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text(
-            text = "Оберіть вашу групу",
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold
-        )
-        Text(
-            text = "Додаток запам'ятає вибір і одразу відкриватиме ваш графік.",
-            style = MaterialTheme.typography.bodyMedium
-        )
-        Spacer(modifier = Modifier.height(4.dp))
+        item {
+            Text(
+                text = "Оберіть вашу групу",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "Додаток запам'ятає вибір і завантажить графік зі сторінки групи.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+        }
 
-        groups.forEach { group ->
+        items(groups) { group ->
             val selected = group == currentGroup
             Button(
                 onClick = { onSelectGroup(group) },
