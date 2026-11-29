@@ -147,46 +147,46 @@ class ScheduleRepository {
     private val timeRangeRegex = Regex("""\b([01]\d|2[0-3]):([0-5]\d)\s*[-–—]\s*([01]\d|2[0-3]):([0-5]\d)\b""")
     private val groupRegex = Regex("""(?:група|группа|черга|очередь)?\s*([1-6]\.[1-2]|[1-6])\b""", RegexOption.IGNORE_CASE)
 
-    suspend fun fetchGroupsAndSlots(): Result>> = withContext(Dispatchers.IO) {
-        runCatching {
-            val doc = Jsoup.connect(url)
-                .userAgent("Mozilla/5.0 (Android 15; Mobile; rv:130.0) Gecko/130.0 Firefox/130.0")
-                .timeout(12_000)
-                .get()
+    suspend fun fetchEntries(): List<Pair<String, OutageSlot>> = withContext(Dispatchers.IO) {
+        val doc = Jsoup.connect(url)
+            .userAgent("Mozilla/5.0 (Android 15; Mobile; rv:130.0) Gecko/130.0 Firefox/130.0")
+            .timeout(12_000)
+            .get()
 
-            val groupedSlots = mutableMapOf<String, MutableList<OutageSlot>>()
-            val candidates = doc.select("tr, li, .card, .group, .schedule, section, article, div")
-                .filter { el ->
-                    val text = el.ownText().ifBlank { el.text() }
-                    text.length in 5..400 && timeRangeRegex.containsMatchIn(text)
-                }
-
-            for (el in candidates) {
-                val contextText = listOfNotNull(
-                    el.text(),
-                    el.parent()?.text()?.take(200)
-                ).joinToString(" ")
-
-                val groupMatch = groupRegex.find(contextText) ?: continue
-                val groupName = "Група ${groupMatch.groupValues[1].trim()}"
-                val slots = extractSlots(el.text())
-
-                if (slots.isNotEmpty()) {
-                    val target = groupedSlots.getOrPut(groupName) { mutableListOf() }
-                    slots.forEach { slot ->
-                        if (target.none { it.startMinutes == slot.startMinutes && it.endMinutes == slot.endMinutes }) {
-                            target.add(slot)
-                        }
-                    }
-                }
+        val entries = mutableListOf<Pair<String, OutageSlot>>()
+        val candidates = doc.select("tr, li, .card, .group, .schedule, section, article, div")
+            .filter { el ->
+                val text = el.ownText().ifBlank { el.text() }
+                text.length in 5..400 && timeRangeRegex.containsMatchIn(text)
             }
 
-            if (groupedSlots.isEmpty()) {
-                error("Не удалось распознать группы и интервалы со страницы dnipro.energy-ua.info.")
-            }
+        for (el in candidates) {
+            val contextText = listOfNotNull(
+                el.text(),
+                el.parent()?.text()?.take(200)
+            ).joinToString(" ")
 
-            groupedSlots.mapValues { (_, list) -> list.sortedBy { it.startMinutes } }
+            val groupMatch = groupRegex.find(contextText) ?: continue
+            val groupName = "Група ${groupMatch.groupValues[1].trim()}"
+            val slots = extractSlots(el.text())
+
+            for (slot in slots) {
+                val exists = entries.any {
+                    it.first == groupName &&
+                        it.second.startMinutes == slot.startMinutes &&
+                        it.second.endMinutes == slot.endMinutes
+                }
+                if (!exists) {
+                    entries.add(groupName to slot)
+                }
+            }
         }
+
+        if (entries.isEmpty()) {
+            error("Не вдалося розпізнати групи та інтервали зі сторінки dnipro.energy-ua.info.")
+        }
+
+        entries
     }
 
     private fun extractSlots(text: String): List<OutageSlot> =
@@ -341,14 +341,18 @@ fun ScheduleAppScreen() {
                 }
             }
 
-            val result = repository.fetchGroupsAndSlots()
-            result.onSuccess { map ->
-                if (map.isNotEmpty()) {
-                    availableGroups = map.keys.sorted()
+            try {
+                val entries = repository.fetchEntries()
+                val groupsFound = entries.map { it.first }.distinct().sorted()
+                if (groupsFound.isNotEmpty()) {
+                    availableGroups = groupsFound
                 }
                 val activeGroup = targetGroup ?: settings.selectedGroup
                 if (activeGroup != null) {
-                    val groupSlots = map[activeGroup].orEmpty()
+                    val groupSlots = entries
+                        .filter { it.first == activeGroup }
+                        .map { it.second }
+                        .sortedBy { it.startMinutes }
                     slots = groupSlots
                     prefs.saveCachedSlots(activeGroup, groupSlots)
                     lastUpdatedMs = System.currentTimeMillis()
@@ -360,7 +364,7 @@ fun ScheduleAppScreen() {
                         leadTimeMinutes = settings.leadTimeMinutes
                     )
                 }
-            }.onFailure { err ->
+            } catch (err: Exception) {
                 statusMessage = err.message ?: "Помилка оновлення"
             }
 
@@ -576,3 +580,48 @@ fun ScheduleAppScreen() {
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun GroupPickerView(
+    groups: List<String>,
+    currentGroup: String?,
+    onSelectGroup: (String) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = "Оберіть вашу групу",
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
+            text = "Додаток запам'ятає вибір і одразу відкриватиме ваш графік.",
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+
+        groups.forEach { group ->
+            val selected = group == currentGroup
+            Button(
+                onClick = { onSelectGroup(group) },
+                modifier = Modifier.fillMaxWidth(),
+                colors = if (selected) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors()
+            ) {
+                Text(text = group, modifier = Modifier.padding(vertical = 4.dp))
+            }
+        }
+    }
+}
+
+private fun formatMinutes(totalMinutes: Int): String {
+    val h = (totalMinutes / 60).toString().padStart(2, '0')
+    val m = (totalMinutes % 60).toString().padStart(2, '0')
+    return "$h:$m"
+}
